@@ -20,8 +20,8 @@ TForm *Form;
 public:
 TMet2View(TForm *frm);    // Constructor
 ~TMet2View();       // Destructor
-void LoadFromFile(char *filename);
-void SaveToFile(char *filename);
+void LoadFromFile(const char *filename);
+void SaveToFile(const char *filename);
 void DrawRoom(void);
 void Paint(void);
 unsigned char *GetRoomPointer(void);
@@ -37,33 +37,23 @@ unsigned char *ROMData;
 TMet2View::TMet2View(TForm *frm)
 {
 Form = frm;
+ROMData = NULL;
 
 // Allocate memory for bit patterns
 
 TilePatterns = (unsigned char *)GlobalAlloc(GMEM_FIXED, 65536*8);
 if (TilePatterns == NULL)
     {
-    Application->MessageBox("Fatal error: Unable to allocate memory for bit patterns.", "Error message", MB_OK);
+    throw Exception("Unable to allocate memory for bit patterns.");
     }
 
 // Generate all possible bit patterns
 
-char bp1;
-char bp2;
 int index = 0;
-
 for (int a=0; a<65536; a++)
-    {
-    bp1 = (char)(a & 0xFF);
-    bp2 = (char)(a >> 8);
-    bp2 = _rotl(bp2, 1);
-    for (int b=0; b<8; b++)
-        {
-        bp1 = _rotl(bp1, 1);
-        bp2 = _rotl(bp2, 1);
-        ((char *)TilePatterns)[index++] = (char)((bp1 & 1) | (bp2 & 2));
-        }
-    }
+    for (int bit=7; bit>=0; bit--)
+        ((unsigned char *)TilePatterns)[index++] =
+            (unsigned char)(((a >> bit) & 1) | (((a >> (bit + 8)) & 1) << 1));
 
 // Set up bitmap header
 
@@ -79,12 +69,19 @@ Image.bminfo.bmiHeader.biClrImportant = 0;
 
 // Create bitmap
 
-Image.bmhnd = CreateDIBSection(GetDC(Form->Handle),
+HDC dc = GetDC(Form->Handle);
+Image.bmhnd = CreateDIBSection(dc,
                                 (BITMAPINFO *)&Image.bminfo,
                                 DIB_RGB_COLORS,
                                 &Image.bmptr,
                                 NULL,
-                                NULL);
+                                0);
+ReleaseDC(Form->Handle, dc);
+if (!Image.bmhnd)
+    {
+    GlobalFree(TilePatterns);
+    throw Exception("Unable to create bitmap.");
+    }
 
 // Set up palette
 
@@ -105,6 +102,7 @@ TMet2View::~TMet2View()
 {
 GlobalFree(ROMData);
 GlobalFree(TilePatterns);
+DeleteObject(Image.bmhnd);
 }
 
 //----------------------------------------------------------------------------
@@ -117,6 +115,8 @@ unsigned char Macro;
 unsigned int NameTableOfs;
 
 RoomData = GetRoomPointer();
+if (!RoomData)
+    return;
 
 for (int y=0; y<16; y++)
     {
@@ -192,18 +192,21 @@ unsigned char *TMet2View::GetRoomPointer(void)
 unsigned int AreaOfs;
 unsigned int MapIndex;
 unsigned int RoomOfs;
-void *p;
+if (!ROMData || Area >= 7 || MapPosX >= 16 || MapPosY >= 16)
+    return NULL;
 
 AreaOfs = (Area << 14) + 0x24000;
 MapIndex = (MapPosY << 5) + (MapPosX << 1);
-p = &ROMData[AreaOfs + MapIndex];
-RoomOfs = (*(unsigned short *)p & 0x3FFF) + AreaOfs;
+const unsigned char *p = &ROMData[AreaOfs + MapIndex];
+RoomOfs = ((p[0] | (p[1] << 8)) & 0x3FFF) + AreaOfs;
+if (RoomOfs > 262144 - 256)
+    return NULL;
 return &ROMData[RoomOfs];
 };
 
 //----------------------------------------------------------------------------
 
-void TMet2View::LoadFromFile(char *filename)
+void TMet2View::LoadFromFile(const char *filename)
 {
 void *filehandle;
 unsigned int filesize;
@@ -211,7 +214,7 @@ unsigned long numbytes;
 
 filehandle = CreateFile(filename,
                         GENERIC_READ,
-                        NULL,
+                        0,
                         NULL,
                         OPEN_EXISTING,
                         FILE_ATTRIBUTE_NORMAL,
@@ -219,39 +222,42 @@ filehandle = CreateFile(filename,
 
 if (filehandle == INVALID_HANDLE_VALUE)
     {
-    Application->MessageBox("Could not open the specified file.", "Error message", MB_OK);
-    Application->Terminate();
+    throw Exception("Could not open the specified file.");
     }
 
 filesize = GetFileSize(filehandle, NULL);
 if (filesize != 262144)
     {
-    Application->MessageBox("The Metroid 2 ROM must be 262,144 bytes in size.", "Error message", MB_OK);
-    Application->Terminate();
+    CloseHandle(filehandle);
+    throw Exception("Expected a 262,144-byte ROM.");
     }
 
-ROMData = (unsigned char *)GlobalAlloc(GMEM_FIXED,
-                                       262144);
-ReadFile(filehandle,
-         ROMData,
-         262144,
-         &numbytes,
-         NULL);
-
+unsigned char *data = (unsigned char *)GlobalAlloc(GMEM_FIXED, 262144);
+if (!data || !ReadFile(filehandle, data, 262144, &numbytes, NULL) || numbytes != 262144)
+    {
+    CloseHandle(filehandle);
+    if (data) GlobalFree(data);
+    throw Exception("Could not read the entire ROM.");
+    }
 CloseHandle(filehandle);
+if (ROMData) GlobalFree(ROMData);
+ROMData = data;
 };
 
 //----------------------------------------------------------------------------
 
-void TMet2View::SaveToFile(char *filename)
+void TMet2View::SaveToFile(const char *filename)
 {
 void *filehandle;
 unsigned long numbytes;
 unsigned int checksum = 0;
 
+if (!ROMData)
+    return;
+
 // recalculate checksum
 
-for (unsigned int i=0; i<(262144 & 0xFFF8000); i++)
+for (unsigned int i=0; i<262144; i++)
     checksum += ROMData[i];
 checksum -= ROMData[0x14E] + ROMData[0x14F];
 ROMData[0x14E] = (unsigned char)((checksum >> 8) & 0xFF);
@@ -261,7 +267,7 @@ ROMData[0x14F] = (unsigned char)(checksum & 0xFF);
 
 filehandle = CreateFile(filename,
                         GENERIC_WRITE,
-                        NULL,
+                        0,
                         NULL,
                         CREATE_ALWAYS,
                         FILE_ATTRIBUTE_NORMAL,
@@ -269,10 +275,12 @@ filehandle = CreateFile(filename,
 
 // write ROM data to file
 
-WriteFile(filehandle,
-        ROMData,
-        262144,
-        &numbytes,
-        NULL);
+if (filehandle == INVALID_HANDLE_VALUE)
+    throw Exception("Could not open the output file.");
+if (!WriteFile(filehandle, ROMData, 262144, &numbytes, NULL) || numbytes != 262144)
+    {
+    CloseHandle(filehandle);
+    throw Exception("Could not write the entire ROM.");
+    }
 CloseHandle(filehandle);
 };
