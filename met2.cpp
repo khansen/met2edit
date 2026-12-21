@@ -19,9 +19,18 @@ void __fastcall TEditForm::Open1Click(TObject *Sender)
 {
 if (OpenDialog1->Execute() == true)
     {
+    TMet2View *viewer = new TMet2View(EditForm);
+    try
+        {
+        viewer->LoadFromFile(OpenDialog1->FileName.c_str());
+        }
+    catch (...)
+        {
+        delete viewer;
+        throw;
+        }
     delete Met2Viewer;
-    Met2Viewer = new TMet2View(EditForm);
-    Met2Viewer->LoadFromFile(OpenDialog1->FileName.c_str());
+    Met2Viewer = viewer;
     Met2Viewer->DrawRoom();
     }
 }
@@ -29,13 +38,15 @@ if (OpenDialog1->Execute() == true)
 
 void __fastcall TEditForm::FormPaint(TObject *Sender)
 {
-Met2Viewer->Paint();    
+if (Met2Viewer)
+    Met2Viewer->Paint();
 }
 //---------------------------------------------------------------------------
 
 void __fastcall TEditForm::FormCreate(TObject *Sender)
 {
-Open1Click(Sender);    
+Met2Viewer = NULL;
+Open1Click(Sender);
 }
 //---------------------------------------------------------------------------
 
@@ -43,6 +54,8 @@ Open1Click(Sender);
 void __fastcall TEditForm::FormKeyDown(TObject *Sender, WORD &Key,
       TShiftState Shift)
 {
+if (!Met2Viewer)
+    return;
 switch (Key)
     {
     case 37:    // Left
@@ -82,13 +95,27 @@ switch (Key)
 
 void __fastcall TEditForm::Save1Click(TObject *Sender)
 {
-Met2Viewer->SaveToFile("c:\\kent.gb");    
+if (!Met2Viewer)
+    return;
+TSaveDialog *dialog = new TSaveDialog(this);
+try
+    {
+    dialog->DefaultExt = "gb";
+    dialog->Options = dialog->Options << ofOverwritePrompt;
+    if (dialog->Execute())
+        Met2Viewer->SaveToFile(dialog->FileName.c_str());
+    }
+__finally
+    {
+    delete dialog;
+    }
 }
 //---------------------------------------------------------------------------
 
 void __fastcall TEditForm::FormClose(TObject *Sender, TCloseAction &Action)
 {
 delete Met2Viewer;
+Met2Viewer = NULL;
 }
 //---------------------------------------------------------------------------
 
